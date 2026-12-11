@@ -1,10 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
-import { Center, Environment, OrbitControls } from "@react-three/drei";
+import { Center, Environment, Lightformer, OrbitControls, useGLTF } from "@react-three/drei";
 import { education, experience, languages, tools } from "../data/portfolioData";
 import Background3D from "../three/Background3D";
 import MediaPlayer from "../models/MediaPlayer.jsx";
+
+if (typeof window !== "undefined") {
+  useGLTF.preload(`${import.meta.env.BASE_URL}sansa_clip/scene.gltf`);
+}
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -61,7 +65,17 @@ function Box({ label, className = "" }) {
   );
 }
 
-function Player3D({ idx, setIdx, playing, setPlaying, setMuted, progress, timeLabel, mounted }) {
+function Player3D({
+  idx,
+  setIdx,
+  playing,
+  setPlaying,
+  setMuted,
+  progress,
+  timeLabel,
+  mounted,
+  isMinimized,
+}) {
   const currentTrack = TRACKS[idx] ?? TRACKS[0];
 
   const go = (d) => {
@@ -71,19 +85,21 @@ function Player3D({ idx, setIdx, playing, setPlaying, setMuted, progress, timeLa
   };
 
   return (
-    <div style={{ width: "100%", height: 420, background: "transparent" }}>
+    <div className={`floating-player ${isMinimized ? "is-minimized" : "is-hero"}`}>
       {mounted && (
         <Canvas
-          gl={{ alpha: true, antialias: true }}
+          gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
           camera={{ position: [0, 0, 4.5], fov: 35 }}
-          dpr={[1, 2]}
+          dpr={[1, 1.5]}
           style={{ background: "transparent" }}
         >
           <ambientLight intensity={0.7} />
           <directionalLight position={[4, 6, 5]} intensity={1.2} />
-          <Suspense fallback={null}>
-            <Environment preset="city" />
-          </Suspense>
+          <Environment resolution={128}>
+            <Lightformer intensity={1.5} position={[0, 5, 5]} scale={[10, 10, 1]} />
+            <Lightformer intensity={0.8} position={[-5, 2, 2]} scale={[8, 8, 1]} />
+            <Lightformer intensity={0.6} position={[5, -2, 3]} scale={[8, 8, 1]} />
+          </Environment>
 
           <OrbitControls
             makeDefault
@@ -137,12 +153,17 @@ function Index() {
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [mounted, setMounted] = useState(false);
+  const [bgMounted, setBgMounted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [timeLabel, setTimeLabel] = useState(TRACKS[0].dur);
 
   const audioRef = useRef(null);
 
-  useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    setMounted(true);
+    const timer = setTimeout(() => setBgMounted(true), 180);
+    return () => clearTimeout(timer);
+  }, []);
 
   // 1. Inicializar reproductor de audio en el navegador
   useEffect(() => {
@@ -239,7 +260,7 @@ function Index() {
 
   return (
     <>
-      {mounted && (
+      {bgMounted && (
         <Suspense fallback={null}>
           <Background3D track={idx} />
         </Suspense>
@@ -331,18 +352,8 @@ function Index() {
               </a>
             </div>
           </div>
-          <div className="hero-diskman">
-            <Player3D
-              idx={idx}
-              setIdx={setIdx}
-              playing={playing}
-              setPlaying={setPlaying}
-              setMuted={setMuted}
-              progress={progress}
-              timeLabel={timeLabel}
-              mounted={mounted}
-            />
-          </div>
+          {/* Espacio reservado en el Hero para mantener la grilla de 2 columnas */}
+          <div className="hero-diskman" aria-hidden="true" />
         </section>
 
         <Section id="about" n="02" title="Sobre Mí">
@@ -484,6 +495,19 @@ function Index() {
             </div>
           </div>
         </Section>
+
+        <Player3D
+          idx={idx}
+          setIdx={setIdx}
+          playing={playing}
+          setPlaying={setPlaying}
+          setMuted={setMuted}
+          progress={progress}
+          timeLabel={timeLabel}
+          mounted={mounted}
+          isMinimized={idx > 0}
+        />
+
         <footer className="footer">© Sebastian Oviedo · End of Disc</footer>
       </div>
     </>

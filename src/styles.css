@@ -256,3 +256,57 @@ h1, h2, h3, p { margin: 0; }
   .header-burger { display: none; }
   .grid-projects { grid-template-columns: repeat(3, 1fr); }
 }
+
+.floating-player {
+  position: fixed;
+  z-index: 40;
+  transition: all 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: auto;
+}
+
+/* Estado 1: Protagonista en el Hero */
+.floating-player.is-hero {
+  top: 50%;
+  right: max(4vw, calc((100vw - 1200px) / 2));
+  transform: translateY(-50%);
+  width: min(460px, 44vw);
+  height: 420px;
+}
+
+/* Estado 2: Mini-reproductor flotante al navegar las demás secciones */
+.floating-player.is-minimized {
+  top: auto;
+  bottom: 24px;
+  right: 24px;
+  transform: translateY(0);
+  width: 210px;
+  height: 230px;
+  border-radius: 16px;
+  background: transparent;
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+}
+
+.floating-player.is-minimized:hover {
+  transform: translateY(-4px) scale(1.03);
+}
+
+/* En móvil: se mantiene compacto abajo sin tapar el texto */
+@media (max-width: 768px) {
+  .floating-player.is-hero {
+    position: relative;
+    top: auto;
+    right: auto;
+    transform: none;
+    width: 100%;
+    height: 320px;
+  }
+
+  .floating-player.is-minimized {
+    width: 150px;
+    height: 170px;
+    bottom: 16px;
+    right: 16px;
+  }
+}
