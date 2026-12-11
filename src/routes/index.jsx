@@ -1,10 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
-import { Center, Environment, Lightformer, OrbitControls, useGLTF } from "@react-three/drei";
+import { Center, Environment, Lightformer, OrbitControls, useGLTF, useProgress } from "@react-three/drei";
 import { education, experience, languages, tools } from "../data/portfolioData";
 import Background3D from "../three/Background3D";
+import SkillsRack3D from "../three/SkillsRack3D";
 import MediaPlayer from "../models/MediaPlayer.jsx";
+import AvatarViewer from "../models/Avatar.jsx";
+import AboutScene3D from "../three/Sobremi.jsx";
 
 if (typeof window !== "undefined") {
   useGLTF.preload(`${import.meta.env.BASE_URL}sansa_clip/scene.gltf`);
@@ -148,6 +151,49 @@ function Section({ id, n, title, children }) {
 
 const Line = ({ w = "100%" }) => <div className="wf-line" style={{ width: w }} />;
 
+function LoaderScreen() {
+  const { active, progress } = useProgress();
+  const [visible, setVisible] = useState(true);
+  const [fading, setFading] = useState(false);
+
+  useEffect(() => {
+    // Espera a que Three.js termine de cargar (active === false) o a que llegue al 100%
+    if (!active && progress >= 100) {
+      const fadeTimer = setTimeout(() => setFading(true), 250);
+      const hideTimer = setTimeout(() => setVisible(false), 750);
+      return () => {
+        clearTimeout(fadeTimer);
+        clearTimeout(hideTimer);
+      };
+    }
+  }, [active, progress]);
+
+  // Seguro anti-bloqueo: si los recursos ya estaban en caché o tardan demasiado, libera la vista
+  useEffect(() => {
+    const fallback = setTimeout(() => {
+      setFading(true);
+      setTimeout(() => setVisible(false), 500);
+    }, 3500);
+    return () => clearTimeout(fallback);
+  }, []);
+
+  if (!visible) return null;
+
+  const pct = Math.min(100, Math.round(progress));
+
+  return (
+    <div className={`disc-loader ${fading ? "is-fading" : ""}`} role="status" aria-live="polite">
+      <div className="disc-loader-box">
+        <div className="disc-spinner" />
+        <span className="wf-note">READING DISC · {String(pct).padStart(3, "0")}%</span>
+        <div className="disc-progress-track">
+          <div className="disc-progress-fill" style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Index() {
   const [idx, setIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -260,6 +306,7 @@ function Index() {
 
   return (
     <>
+      <LoaderScreen />
       {bgMounted && (
         <Suspense fallback={null}>
           <Background3D track={idx} />
@@ -357,19 +404,11 @@ function Index() {
         </section>
 
         <Section id="about" n="02" title="Sobre Mí">
-          <div className="grid grid-2" style={{ gap: 40 }}>
-            <Box label="Foto / Avatar 3D" className="aspect-square" />
-            <div className="stack">
-              {["Perfil profesional", "Formación académica", "Resolución de problemas", "Objetivos a futuro"].map((h) => (
-                <div key={h} className="stack-sm"><h3 className="card-title">{h}</h3><Line /><Line w="80%" /></div>
-              ))}
-            </div>
-          </div>
-          <div className="grid grid-2 mt-10">
-            {["Proyectos personales destacados", "Filosofía de aprendizaje"].map((h) => (
-              <div key={h} className="card stack-sm"><Note>Tarjeta secundaria</Note><h3 className="card-title">{h}</h3><Line /><Line w="60%" /></div>
-            ))}
-          </div>
+          {mounted ? (
+            <AboutScene3D />
+          ) : (
+            <Box label="Cargando Escena 3D..." className="aspect-video" />
+          )}
         </Section>
 
         <Section id="projects" n="03" title="Proyectos">
@@ -391,29 +430,7 @@ function Index() {
         </Section>
 
         <Section id="skills" n="04" title="Habilidades Técnicas">
-          <div className="grid grid-3">
-            {[
-              ["Frontend", ["HTML", "CSS", "JavaScript", "TypeScript", "React", "Three.js"]],
-              ["Backend & BD", ["Python", "Node.js", "PostgreSQL"]],
-              ["Herramientas", ["Git", "GitHub", "Docker", "APIs REST", "Blender"]],
-            ].map(([cat, items]) => (
-              <div key={cat} className="card">
-                <h3 className="card-title mb-4">{cat}</h3>
-                <ul className="skill-list">
-                  {items.map((s, i) => (
-                    <li key={s}>
-                      <div className="skill-row"><span>{s}</span><Note>Nivel</Note></div>
-                      <div className="skill-bars">
-                        {[0, 1, 2, 3, 4].map((k) => (
-                          <span key={k} className={`skill-bar ${k < 5 - (i % 3) ? "filled" : ""}`} />
-                        ))}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
-          </div>
+          {mounted && <SkillsRack3D />}
         </Section>
 
         <Section id="timeline" n="05" title="Experiencia y Formación">

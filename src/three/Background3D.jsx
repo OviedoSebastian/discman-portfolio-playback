@@ -1,83 +1,203 @@
 import { Canvas, useFrame } from "@react-three/fiber";
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 import * as THREE from "three";
 
-/* Fondo 3D fijo detrás del contenido. Cada "track" (sección) tiene su propio
-   escenario; al cambiar de sección se hace un fundido entre escenarios.
-   Paleta en escala de grises para mantener el estilo wireframe. */
+/* Configuraciones cromáticas y de onda por cada Track (sección del CV) */
+const TRACK_PRESETS = [
+  // Track 01 · Hero: Cian eléctrico + Azul cobalto + Coral (onda musical activa)
+  {
+    primary: "#06b6d4",
+    secondary: "#3b82f6",
+    accent: "#f43f5e",
+    amp: 1.15,
+    freq: 0.42,
+    speed: 1.15,
+    pulse: 0.35,
+  },
+  // Track 02 · Sobre Mí: Verde esmeralda + Turquesa + Ámbar cálido (onda amplia y serena)
+  {
+    primary: "#10b981",
+    secondary: "#14b8a6",
+    accent: "#f59e0b",
+    amp: 0.85,
+    freq: 0.28,
+    speed: 0.65,
+    pulse: 0.1,
+  },
+  // Track 03 · Proyectos: Azul índigo + Violeta + Cian (armónicos estructurados)
+  {
+    primary: "#6366f1",
+    secondary: "#8b5cf6",
+    accent: "#06b6d4",
+    amp: 0.95,
+    freq: 0.52,
+    speed: 0.85,
+    pulse: 0.22,
+  },
+  // Track 04 · Habilidades: Ámbar VFD + Verde fósforo + Magenta (picos de frecuencia)
+  {
+    primary: "#f59e0b",
+    secondary: "#10b981",
+    accent: "#ec4899",
+    amp: 1.25,
+    freq: 0.68,
+    speed: 1.35,
+    pulse: 0.55,
+  },
+  // Track 05 · Experiencia: Turquesa + Azul acero + Coral suave (marea continua)
+  {
+    primary: "#0ea5e9",
+    secondary: "#14b8a6",
+    accent: "#fb7185",
+    amp: 0.8,
+    freq: 0.34,
+    speed: 0.72,
+    pulse: 0.15,
+  },
+  // Track 06 · Contacto: Violeta + Magenta suave + Cian (resonancia armónica)
+  {
+    primary: "#8b5cf6",
+    secondary: "#ec4899",
+    accent: "#06b6d4",
+    amp: 0.9,
+    freq: 0.38,
+    speed: 0.75,
+    pulse: 0.18,
+  },
+];
 
-const GRAY = {
-  light: "#c9c9c9",
-  mid: "#9a9a9a",
-  dark: "#5a5a5a",
-  fog: "#f4f4f4",
-};
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
+/* Calcula la altura orgánica de una onda combinando armónicos analógicos */
+function evalWave(x, t, phase, amp, freq, pulse) {
+  const carrier = Math.sin(x * freq + t + phase);
+  const harmonic = Math.sin(x * (freq * 2.15) - t * 1.3 + phase * 1.7) * 0.42;
+  const subHarmonic = Math.cos(x * (freq * 0.55) + t * 0.55 - phase) * 0.55;
+  // Envolvente rítmica estilo analizador de espectro
+  const envelope = 1 + Math.sin(x * 0.9 - t * 2.1 + phase) * pulse;
+  return (carrier + harmonic + subHarmonic) * amp * 0.48 * envelope;
 }
 
-/* Grupo que aparece/desaparece suavemente según la sección activa */
-function FadeGroup({ active, children }) {
-  const group = useRef();
-  const mats = useRef([]);
-  const t = useRef(active ? 1 : 0);
+/* Cinta analógica translúcida estilo XMB / Walkman */
+function AnalogRibbon({
+  yOffset = 0,
+  zOffset = 0,
+  width = 24,
+  ribbonHeight = 1.65,
+  phase = 0,
+  opacity = 0.16,
+  colorRef,
+  paramsRef,
+}) {
+  const segX = 140;
+  const segY = 12;
 
-  useEffect(() => {
-    const found = [];
-    group.current?.traverse((o) => {
-      if (o.material) {
-        o.material.transparent = true;
-        found.push(o.material);
-      }
-    });
-    mats.current = found;
-  }, []);
+  const geometry = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(width, ribbonHeight, segX, segY);
+    return geo;
+  }, [width, ribbonHeight]);
 
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    t.current = lerp(t.current, active ? 1 : 0, 1 - Math.exp(-4 * dt));
-    const v = t.current;
-    if (group.current) {
-      group.current.visible = v > 0.02;
-      group.current.scale.setScalar(lerp(0.7, 1, v));
+  useFrame((state) => {
+    const t = state.clock.elapsedTime * paramsRef.current.speed;
+    const { amp, freq, pulse } = paramsRef.current;
+    const pos = geometry.attributes.position;
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      // Coordenada normalizada vertical dentro de la cinta (-0.5 a 0.5)
+      const row = Math.floor(i / (segX + 1));
+      const vNorm = row / segY - 0.5;
+
+      // Torsión suave en los extremos para dar sensación de seda flotante
+      const twist = Math.sin(x * 0.18 + t * 0.6 + phase) * 0.38;
+      const waveY = evalWave(x, t, phase, amp, freq, pulse);
+      const waveZ = Math.cos(x * freq * 0.8 + t * 0.7 + phase) * 0.65;
+
+      pos.setY(i, yOffset + waveY + vNorm * ribbonHeight * Math.cos(twist));
+      pos.setZ(i, zOffset + waveZ + vNorm * ribbonHeight * Math.sin(twist));
     }
-    for (const m of mats.current) m.opacity = m.userData.baseOpacity * v;
+
+    pos.needsUpdate = true;
   });
 
-  return <group ref={group}>{children}</group>;
-}
-
-/* Material helper: guarda la opacidad base para el fundido */
-function useBaseOpacity(ref, opacity) {
-  useEffect(() => {
-    if (ref.current) ref.current.userData.baseOpacity = opacity;
-  }, [ref, opacity]);
-}
-
-function Wire({ geo, color = GRAY.dark, opacity = 0.55, ...props }) {
-  const mat = useRef();
-  useBaseOpacity(mat, opacity);
   return (
-    <mesh {...props}>
-      {geo}
-      <meshBasicMaterial ref={mat} color={color} wireframe transparent opacity={0} />
+    <mesh geometry={geometry}>
+      <meshBasicMaterial
+        ref={colorRef}
+        color="#06b6d4"
+        transparent
+        opacity={opacity}
+        side={THREE.DoubleSide}
+        depthWrite={false}
+      />
     </mesh>
   );
 }
 
-/* Partículas ambientales compartidas por todos los escenarios */
-function Particles({ count = 220, spread = 16 }) {
+/* Trazo fino de osciloscopio VFD / CRT que acompaña las cintas */
+function OscilloscopeTrace({
+  yOffset = 0,
+  zOffset = 0.1,
+  width = 24,
+  phase = 0,
+  opacity = 0.55,
+  colorRef,
+  paramsRef,
+}) {
+  const count = 200;
+
+  const lineObj = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const u = i / (count - 1);
+      positions[i * 3] = (u - 0.5) * width;
+    }
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.LineBasicMaterial({
+      color: "#06b6d4",
+      transparent: true,
+      opacity,
+    });
+    return new THREE.Line(geo, mat);
+  }, [width, opacity]);
+
+  useFrame((state) => {
+    const t = state.clock.elapsedTime * paramsRef.current.speed;
+    const { amp, freq, pulse } = paramsRef.current;
+    const pos = lineObj.geometry.attributes.position;
+
+    for (let i = 0; i < count; i++) {
+      const x = pos.getX(i);
+      const waveY = evalWave(x, t, phase, amp, freq, pulse);
+      const waveZ = Math.cos(x * freq * 0.8 + t * 0.7 + phase) * 0.65;
+      pos.setY(i, yOffset + waveY);
+      pos.setZ(i, zOffset + waveZ);
+    }
+
+    pos.needsUpdate = true;
+    if (colorRef?.current) {
+      lineObj.material.color.copy(colorRef.current.color);
+    }
+  });
+
+  return <primitive object={lineObj} />;
+}
+
+/* Motas de fósforo / polvo óptico muy sutil en suspensión */
+function PhosphorMotes({ count = 90 }) {
   const ref = useRef();
   const positions = useMemo(() => {
     const arr = new Float32Array(count * 3);
-    for (let i = 0; i < count * 3; i++) arr[i] = (Math.random() - 0.5) * spread;
+    for (let i = 0; i < count; i++) {
+      arr[i * 3] = (Math.random() - 0.5) * 20;
+      arr[i * 3 + 1] = (Math.random() - 0.5) * 10;
+      arr[i * 3 + 2] = (Math.random() - 0.5) * 6 - 1;
+    }
     return arr;
-  }, [count, spread]);
+  }, [count]);
 
-  useFrame((state, delta) => {
+  useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
-    if (ref.current) ref.current.rotation.y += dt * 0.02;
+    if (ref.current) ref.current.rotation.y += dt * 0.015;
   });
 
   return (
@@ -85,168 +205,122 @@ function Particles({ count = 220, spread = 16 }) {
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
       </bufferGeometry>
-      <pointsMaterial size={0.06} color={GRAY.mid} transparent opacity={0.6} sizeAttenuation />
+      <pointsMaterial size={0.045} color="#94a3b8" transparent opacity={0.45} sizeAttenuation />
     </points>
   );
 }
 
-/* Track 01 · Hero: CD gigante girando */
-function SceneHero() {
-  const disc = useRef();
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    if (disc.current) disc.current.rotation.z += dt * 0.4;
-  });
-  return (
-    <group ref={disc} rotation={[Math.PI / 3.2, 0, 0]}>
-      <Wire geo={<torusGeometry args={[3.2, 0.9, 12, 48]} />} opacity={0.35} />
-      <Wire geo={<ringGeometry args={[0.6, 1.4, 32]} />} opacity={0.5} />
-      <Wire geo={<ringGeometry args={[1.8, 2.6, 32]} />} opacity={0.4} />
-    </group>
-  );
-}
+function WaveStage({ track = 0 }) {
+  const matPrimary1 = useRef();
+  const matPrimary2 = useRef();
+  const matSecondary1 = useRef();
+  const matSecondary2 = useRef();
+  const matAccent = useRef();
 
-/* Track 02 · Sobre Mí: esferas flotantes suaves */
-function SceneAbout() {
-  const group = useRef();
-  const spheres = useMemo(
-    () =>
-      Array.from({ length: 7 }, (_, i) => ({
-        pos: [Math.sin(i * 2.1) * 4, Math.cos(i * 1.7) * 2.2, Math.sin(i * 1.3) * 2],
-        r: 0.5 + (i % 3) * 0.35,
-        speed: 0.3 + i * 0.07,
-      })),
+  const targetColors = useMemo(
+    () => ({
+      primary: new THREE.Color(TRACK_PRESETS[0].primary),
+      secondary: new THREE.Color(TRACK_PRESETS[0].secondary),
+      accent: new THREE.Color(TRACK_PRESETS[0].accent),
+    }),
     []
   );
-  useFrame((state) => {
-    const t = state.clock.elapsedTime;
-    group.current?.children.forEach((c, i) => {
-      c.position.y = spheres[i].pos[1] + Math.sin(t * spheres[i].speed + i) * 0.5;
-    });
-  });
-  return (
-    <group ref={group}>
-      {spheres.map((s, i) => (
-        <Wire key={i} geo={<icosahedronGeometry args={[s.r, 1]} />} position={s.pos} opacity={0.4} />
-      ))}
-    </group>
-  );
-}
 
-/* Track 03 · Proyectos: retícula de cubos flotantes */
-function SceneProjects() {
-  const group = useRef();
-  const cubes = useMemo(() => {
-    const arr = [];
-    for (let x = -2; x <= 2; x++)
-      for (let y = -1; y <= 1; y++) arr.push({ pos: [x * 2.4, y * 2.2, -1 - Math.abs(x)], phase: x * 1.3 + y });
-    return arr;
-  }, []);
-  useFrame((state) => {
-    const t = state.clock.elapsedTime;
-    group.current?.children.forEach((c, i) => {
-      c.rotation.x = t * 0.25 + cubes[i].phase;
-      c.rotation.y = t * 0.2 + cubes[i].phase;
-      c.position.y = cubes[i].pos[1] + Math.sin(t * 0.6 + cubes[i].phase) * 0.3;
-    });
+  const paramsRef = useRef({
+    amp: TRACK_PRESETS[0].amp,
+    freq: TRACK_PRESETS[0].freq,
+    speed: TRACK_PRESETS[0].speed,
+    pulse: TRACK_PRESETS[0].pulse,
   });
-  return (
-    <group ref={group}>
-      {cubes.map((c, i) => (
-        <Wire key={i} geo={<boxGeometry args={[0.9, 0.9, 0.9]} />} position={c.pos} opacity={0.45} />
-      ))}
-    </group>
-  );
-}
 
-/* Track 04 · Habilidades: pilares tipo barras de nivel */
-function SceneSkills() {
-  const group = useRef();
-  const bars = useMemo(
-    () => Array.from({ length: 9 }, (_, i) => ({ x: (i - 4) * 1.4, h: 1 + ((i * 7) % 5) * 0.8 })),
-    []
-  );
-  useFrame((state) => {
-    const t = state.clock.elapsedTime;
-    group.current?.children.forEach((c, i) => {
-      const s = 1 + Math.sin(t * 0.8 + i * 0.9) * 0.15;
-      c.scale.y = s;
-      c.position.y = (bars[i].h * s) / 2 - 2.5;
-    });
-  });
-  return (
-    <group ref={group} position={[0, 0, -2]}>
-      {bars.map((b, i) => (
-        <Wire key={i} geo={<cylinderGeometry args={[0.35, 0.35, b.h, 8]} />} position={[b.x, 0, 0]} opacity={0.45} />
-      ))}
-    </group>
-  );
-}
-
-/* Track 05 · Experiencia: hélice vertical tipo línea de tiempo */
-function SceneTimeline() {
-  const group = useRef();
-  const rings = useMemo(
-    () =>
-      Array.from({ length: 10 }, (_, i) => ({
-        pos: [Math.sin(i * 0.9) * 2.2, (i - 4.5) * 0.9, Math.cos(i * 0.9) * 2.2],
-      })),
-    []
-  );
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
-    if (group.current) group.current.rotation.y += dt * 0.3;
+    const preset = TRACK_PRESETS[track] ?? TRACK_PRESETS[0];
+    const k = 1 - Math.exp(-3.2 * dt);
+
+    // Interpolación suave de parámetros de onda
+    paramsRef.current.amp = THREE.MathUtils.lerp(paramsRef.current.amp, preset.amp, k);
+    paramsRef.current.freq = THREE.MathUtils.lerp(paramsRef.current.freq, preset.freq, k);
+    paramsRef.current.speed = THREE.MathUtils.lerp(paramsRef.current.speed, preset.speed, k);
+    paramsRef.current.pulse = THREE.MathUtils.lerp(paramsRef.current.pulse, preset.pulse, k);
+
+    // Interpolación suave de colores entre secciones
+    targetColors.primary.set(preset.primary);
+    targetColors.secondary.set(preset.secondary);
+    targetColors.accent.set(preset.accent);
+
+    matPrimary1.current?.color.lerp(targetColors.primary, k);
+    matPrimary2.current?.color.lerp(targetColors.primary, k);
+    matSecondary1.current?.color.lerp(targetColors.secondary, k);
+    matSecondary2.current?.color.lerp(targetColors.secondary, k);
+    matAccent.current?.color.lerp(targetColors.accent, k);
   });
+
   return (
-    <group position={[0, 0, -3]} scale={0.7}>
-      <group ref={group}>
-        {rings.map((r, i) => (
-          <Wire key={i} geo={<torusGeometry args={[0.5, 0.12, 8, 24]} />} position={r.pos} opacity={0.32} />
-        ))}
-      </group>
+    <group position={[0, -0.1, -1.5]} rotation={[0.06, 0, -0.04]}>
+      {/* Cinta principal superior */}
+      <AnalogRibbon
+        yOffset={0.65}
+        zOffset={-0.6}
+        ribbonHeight={1.85}
+        phase={0.2}
+        opacity={0.14}
+        colorRef={matPrimary1}
+        paramsRef={paramsRef}
+      />
+      <OscilloscopeTrace
+        yOffset={0.65}
+        zOffset={-0.45}
+        phase={0.2}
+        opacity={0.48}
+        colorRef={matPrimary2}
+        paramsRef={paramsRef}
+      />
+
+      {/* Cinta secundaria central */}
+      <AnalogRibbon
+        yOffset={-0.25}
+        zOffset={0.1}
+        ribbonHeight={2.1}
+        phase={2.1}
+        opacity={0.13}
+        colorRef={matSecondary1}
+        paramsRef={paramsRef}
+      />
+      <OscilloscopeTrace
+        yOffset={-0.25}
+        zOffset={0.25}
+        phase={2.1}
+        opacity={0.42}
+        colorRef={matSecondary2}
+        paramsRef={paramsRef}
+      />
+
+      {/* Trazo armónico de acento (simula señal secundaria del osciloscopio) */}
+      <OscilloscopeTrace
+        yOffset={-1.05}
+        zOffset={0.45}
+        phase={4.0}
+        opacity={0.52}
+        colorRef={matAccent}
+        paramsRef={paramsRef}
+      />
     </group>
   );
 }
-
-/* Track 06 · Contacto: nudo central envolvente */
-function SceneContact() {
-  const knot = useRef();
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    if (knot.current) {
-      knot.current.rotation.x += dt * 0.25;
-      knot.current.rotation.y += dt * 0.35;
-    }
-  });
-  return (
-    <group position={[0, 0, -4]} scale={0.8}>
-      <group ref={knot}>
-        <Wire geo={<torusKnotGeometry args={[1.8, 0.5, 64, 8]} />} opacity={0.2} />
-      </group>
-      <Wire geo={<sphereGeometry args={[3.6, 10, 8]} />} opacity={0.05} />
-    </group>
-  );
-}
-
-const SCENES = [SceneHero, SceneAbout, SceneProjects, SceneSkills, SceneTimeline, SceneContact];
 
 export default function Background3D({ track }) {
   return (
     <div className="bg3d" aria-hidden="true">
       <Canvas
-        gl={{ alpha: true, antialias: true }}
+        gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
         dpr={[1, 1.5]}
-        camera={{ position: [0, 0, 9], fov: 50 }}
+        camera={{ position: [0, 0, 7.5], fov: 46 }}
         onCreated={({ gl }) => gl.domElement.closest(".bg3d")?.setAttribute("data-scene-ready", "true")}
       >
-        <fog attach="fog" args={[GRAY.fog, 10, 22]} />
-        <ambientLight intensity={0.8} />
-        <Particles />
-        {SCENES.map((Scene, i) => (
-          <FadeGroup key={i} active={track === i}>
-            <Scene />
-          </FadeGroup>
-        ))}
+        <fog attach="fog" args={["#f4f4f4", 9, 19]} />
+        <PhosphorMotes />
+        <WaveStage track={track} />
       </Canvas>
     </div>
   );
