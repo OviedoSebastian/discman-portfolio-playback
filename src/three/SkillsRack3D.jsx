@@ -41,7 +41,7 @@ const SKILL_GROUPS = {
   ],
 };
 
-/* Helper TSL (Jefe Final): Sombreado Toon cuantizado en escalones con normalView */
+/* Helper TSL: Sombreado Toon cuantizado en escalones con normalView */
 function useToonColorNode(hexColor, steps = 4, minShade = 0.52) {
   const uBase = useMemo(() => uniform(color(hexColor)), []);
   const uLightDir = useMemo(() => uniform(new THREE.Vector3(1.1, 1.5, 1.8)), []);
@@ -88,7 +88,7 @@ function ResponsiveCamera() {
 
   useFrame(() => {
     const aspect = size.width / Math.max(size.height, 1);
-    const targetZ = aspect < 1.35 ? 7.6 : aspect < 1.75 ? 6.55 : 5.95;
+    const targetZ = aspect < 1.35 ? 7.8 : aspect < 1.75 ? 6.75 : 6.15;
     camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetZ, 0.1);
   });
 
@@ -231,27 +231,64 @@ function CategoryTab3D({ label, position, isActive, onClick }) {
   );
 }
 
-function MiniDisc({ skill, index, total, isSelected, onSelect }) {
+/* Base física de la bandeja para anclar visualmente la pila de discos */
+function RackTrayBase({ total }) {
+  const trayToon = useToonColorNode("#e4e4e7", 4, 0.7);
+  const railToon = useToonColorNode("#a1a1aa", 3, 0.65);
+  const depth = Math.max(1.8, total * 0.48 + 0.45);
+
+  return (
+    <group position={[-0.88, -0.96, 0]} rotation={[0, -0.38, 0]}>
+      <RoundedBox args={[1.82, 0.1, depth]} radius={0.04} smoothness={2}>
+        <meshBasicNodeMaterial colorNode={trayToon} />
+      </RoundedBox>
+      <RoundedBox args={[0.08, 0.16, depth - 0.1]} radius={0.02} smoothness={2} position={[-0.84, 0.06, 0]}>
+        <meshBasicNodeMaterial colorNode={railToon} />
+      </RoundedBox>
+      <RoundedBox args={[0.08, 0.16, depth - 0.1]} radius={0.02} smoothness={2} position={[0.84, 0.06, 0]}>
+        <meshBasicNodeMaterial colorNode={railToon} />
+      </RoundedBox>
+    </group>
+  );
+}
+
+function MiniDisc({ skill, index, total, isSelected, wasSelected, swapId, onSelect }) {
   const groupRef = useRef();
   const discRef = useRef();
   const [hovered, setHovered] = useState(false);
 
-  // Mayor separación en Z y abanico sutil en X para que las cajas no se apilen tan pegadas
-  const centeredIdx = index - (total - 1) / 2;
-  const baseZ = centeredIdx * 0.56;
-  const baseX = centeredIdx * 0.16;
+  // Progreso local de transición (0 = inicio del cambio, 1 = encajado en destino)
+  const animProgress = useRef(1);
+  const lastSwapId = useRef(swapId);
 
-  // Material Toon para la carcasa del MiniDisc
+  if (lastSwapId.current !== swapId) {
+    lastSwapId.current = swapId;
+    if (isSelected || wasSelected) {
+      animProgress.current = 0;
+    }
+  }
+
+  // Posición en la bandeja izquierda (totalmente separada del escenario de presentación)
+  const centeredIdx = index - (total - 1) / 2;
+  const rackX = -0.88 + centeredIdx * 0.06;
+  const rackY = -0.04;
+  const rackZ = centeredIdx * 0.45;
+  const rackRotY = -0.38;
+
+  // Escenario de presentación a la derecha de la bandeja (sin superposición)
+  const stageX = 0.72;
+  const stageY = 0.24;
+  const stageZ = 1.25;
+  const stageRotY = 0.12;
+
   const shellHex = isSelected ? "#18181b" : hovered ? "#d4d4d8" : "#e4e4e7";
   const shellToonNode = useToonColorNode(shellHex, 4, 0.65);
 
-  // Material Toon iridiscente para la superficie óptica del disco
   const discColorNode = useMemo(() => {
     const uLightDir = uniform(new THREE.Vector3(1.0, 1.4, 1.8));
     const light = max(dot(normalView, normalize(uLightDir)), 0.0);
     const toon = floor(light.mul(5.0)).div(5.0);
 
-    // Reflejo espectral según el ángulo de la normal (estilo MiniDisc)
     const angleShift = normalView.x.mul(3.5).add(normalView.y.mul(2.5));
     const r = sin(angleShift).mul(0.5).add(0.5);
     const g = sin(angleShift.add(2.09)).mul(0.5).add(0.5);
@@ -263,7 +300,6 @@ function MiniDisc({ skill, index, total, isSelected, onSelect }) {
     return iridMix.mul(toon.mul(0.45).add(0.58));
   }, [isSelected]);
 
-  // Etiqueta impresa sobre el disco
   const discLabelTexture = useMemo(() => {
     if (typeof document === "undefined") return null;
     const canvas = document.createElement("canvas");
@@ -271,7 +307,7 @@ function MiniDisc({ skill, index, total, isSelected, onSelect }) {
     canvas.height = 128;
     const ctx = canvas.getContext("2d");
 
-    ctx.fillStyle = isSelected ? "rgba(24, 24, 27, 0.88)" : "rgba(255, 255, 255, 0.78)";
+    ctx.fillStyle = isSelected ? "rgba(24, 24, 27, 0.88)" : "rgba(255, 255, 255, 0.82)";
     drawRoundedRect(ctx, 56, 22, 400, 84, 16);
     ctx.fill();
 
@@ -290,27 +326,69 @@ function MiniDisc({ skill, index, total, isSelected, onSelect }) {
   useFrame((state, delta) => {
     if (!groupRef.current || !discRef.current) return;
 
-    const targetX = isSelected ? 0.12 : hovered ? baseX + 0.08 : baseX;
-    const targetY = isSelected ? 0.56 : hovered ? 0.22 : 0;
-    const targetZ = isSelected ? 1.55 : baseZ;
-    const targetRotY = isSelected ? 0.16 : -0.34;
+    // Avanza la animación de cambio de disco (~0.52s)
+    if (animProgress.current < 1) {
+      animProgress.current = Math.min(1, animProgress.current + delta * 1.9);
+    }
 
-    groupRef.current.position.x = THREE.MathUtils.lerp(groupRef.current.position.x, targetX, delta * 8);
-    groupRef.current.position.y = THREE.MathUtils.lerp(groupRef.current.position.y, targetY, delta * 8);
-    groupRef.current.position.z = THREE.MathUtils.lerp(groupRef.current.position.z, targetZ, delta * 8);
-    groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, targetRotY, delta * 8);
+    const t = animProgress.current;
+    // Curva suave con ligero asentamiento mecánico al final
+    const ease = 1 - Math.pow(1 - t, 3);
+    // Arco parabólico en Y para pasar por encima sin atravesar los otros discos
+    const arcLift = Math.sin(t * Math.PI);
+
+    let targetX = rackX;
+    let targetY = rackY + (hovered && !isSelected ? 0.28 : 0);
+    let targetZ = rackZ + (hovered && !isSelected ? 0.18 : 0);
+    let targetRotY = rackRotY;
+    let targetRotZ = 0;
 
     if (isSelected) {
-      discRef.current.rotation.z = Math.sin(state.clock.elapsedTime * 1.4) * 0.12;
+      if (t < 1) {
+        // Sale hacia arriba de la bandeja primero y luego viaja en arco al escenario
+        const travel = THREE.MathUtils.smoothstep(t, 0.18, 1.0);
+        targetX = THREE.MathUtils.lerp(rackX, stageX, travel);
+        targetY = THREE.MathUtils.lerp(rackY, stageY, ease) + arcLift * 0.72;
+        targetZ = THREE.MathUtils.lerp(rackZ, stageZ, travel) + arcLift * 0.25;
+        targetRotY = THREE.MathUtils.lerp(rackRotY, stageRotY, travel);
+        targetRotZ = -arcLift * 0.16;
+      } else {
+        targetX = stageX;
+        targetY = stageY + Math.sin(state.clock.elapsedTime * 2.0) * 0.035;
+        targetZ = stageZ;
+        targetRotY = stageRotY;
+        targetRotZ = 0;
+      }
+    } else if (wasSelected && t < 1) {
+      // El disco saliente se eleva y regresa por debajo/izquierda a su ranura sin chocar con el entrante
+      const returnTravel = THREE.MathUtils.smoothstep(t, 0.0, 0.85);
+      targetX = THREE.MathUtils.lerp(stageX, rackX, returnTravel) - arcLift * 0.25;
+      targetY = THREE.MathUtils.lerp(stageY, rackY, ease) - arcLift * 0.35;
+      targetZ = THREE.MathUtils.lerp(stageZ, rackZ, returnTravel);
+      targetRotY = THREE.MathUtils.lerp(stageRotY, rackRotY, returnTravel);
+      targetRotZ = arcLift * 0.14;
+    }
+
+    const lerpSpeed = t < 1 ? 16 : 9;
+    groupRef.current.position.x = THREE.MathUtils.lerp(groupRef.current.position.x, targetX, delta * lerpSpeed);
+    groupRef.current.position.y = THREE.MathUtils.lerp(groupRef.current.position.y, targetY, delta * lerpSpeed);
+    groupRef.current.position.z = THREE.MathUtils.lerp(groupRef.current.position.z, targetZ, delta * lerpSpeed);
+    groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, targetRotY, delta * lerpSpeed);
+    groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, targetRotZ, delta * lerpSpeed);
+
+    // Rotación óptica del CD interno: impulso al entrar y balanceo suave en reproducción
+    if (isSelected) {
+      const spinBoost = t < 1 ? (1 - t) * Math.PI * 1.5 : 0;
+      discRef.current.rotation.z = Math.sin(state.clock.elapsedTime * 1.5) * 0.14 + spinBoost;
     } else {
-      discRef.current.rotation.z = THREE.MathUtils.lerp(discRef.current.rotation.z, 0, delta * 6);
+      discRef.current.rotation.z = THREE.MathUtils.lerp(discRef.current.rotation.z, 0, delta * 7);
     }
   });
 
   return (
     <group
       ref={groupRef}
-      position={[baseX, 0, baseZ]}
+      position={[rackX, rackY, rackZ]}
       onClick={(e) => {
         e.stopPropagation();
         onSelect();
@@ -326,25 +404,25 @@ function MiniDisc({ skill, index, total, isSelected, onSelect }) {
       }}
     >
       {/* Carcasa protectora del MiniDisc con acabado Toon */}
-      <RoundedBox args={[1.72, 1.72, 0.09]} radius={0.09} smoothness={3}>
+      <RoundedBox args={[1.68, 1.68, 0.09]} radius={0.09} smoothness={3}>
         <meshBasicNodeMaterial
           colorNode={shellToonNode}
           transparent
-          opacity={isSelected ? 0.94 : hovered ? 0.68 : 0.48}
+          opacity={isSelected ? 0.95 : hovered ? 0.75 : 0.52}
         />
       </RoundedBox>
 
       {/* Disco iridiscente */}
       <group ref={discRef} position={[0, 0, 0.052]}>
         <mesh>
-          <ringGeometry args={[0.23, 0.71, 48]} />
+          <ringGeometry args={[0.23, 0.69, 48]} />
           <meshBasicNodeMaterial colorNode={discColorNode} />
         </mesh>
 
         {/* Etiqueta centrada y legible */}
         {discLabelTexture && (
-          <mesh position={[0, -0.46, 0.01]}>
-            <planeGeometry args={[1.05, 0.26]} />
+          <mesh position={[0, -0.45, 0.01]}>
+            <planeGeometry args={[1.02, 0.25]} />
             <meshBasicMaterial map={discLabelTexture} transparent />
           </mesh>
         )}
@@ -412,7 +490,6 @@ function SkillDisplay3D({ category, skill, skills, selectedIdx, onSelectSkill })
   const bezelToonNode = useToonColorNode("#d4d4d8", 4, 0.68);
   const lcdFrameToonNode = useToonColorNode("#18181b", 3, 0.65);
 
-  // Pantalla LCD de alta nitidez (100% compatible con WebGPURenderer)
   const lcdTexture = useMemo(() => {
     if (typeof document === "undefined") return null;
     const w = 1280;
@@ -422,30 +499,25 @@ function SkillDisplay3D({ category, skill, skills, selectedIdx, onSelectSkill })
     canvas.height = h;
     const ctx = canvas.getContext("2d");
 
-    // Fondo OLED / LCD oscuro
     ctx.fillStyle = "#121318";
     drawRoundedRect(ctx, 0, 0, w, h, 24);
     ctx.fill();
 
-    // Franja superior de estado
     ctx.fillStyle = "#a1a1aa";
     ctx.font = "600 32px 'JetBrains Mono', monospace";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(`MINIDISC · ${category.toUpperCase()}`, 56, 68);
 
-    // Indicador de pista a la derecha
     ctx.fillStyle = skill.accent;
     ctx.textAlign = "right";
     ctx.fillText(`DISC 0${selectedIdx + 1}/0${skills.length}`, w - 56, 68);
 
-    // Nombre de la tecnología
     ctx.textAlign = "left";
     ctx.fillStyle = "#ffffff";
     ctx.font = "700 88px 'Space Grotesk', sans-serif";
     ctx.fillText(skill.name, 56, 178);
 
-    // Nivel de dominio + barra segmentada retro
     ctx.fillStyle = "#d4d4d8";
     ctx.font = "600 34px 'JetBrains Mono', monospace";
     ctx.fillText(`DOMINIO: ${skill.level.toUpperCase()}`, 56, 274);
@@ -456,7 +528,6 @@ function SkillDisplay3D({ category, skill, skills, selectedIdx, onSelectSkill })
       ctx.fill();
     }
 
-    // Separador sutil
     ctx.strokeStyle = "#27272a";
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -464,7 +535,6 @@ function SkillDisplay3D({ category, skill, skills, selectedIdx, onSelectSkill })
     ctx.lineTo(w - 56, 336);
     ctx.stroke();
 
-    // Descripción detallada
     ctx.fillStyle = "#e4e4e7";
     ctx.font = "400 42px 'Space Grotesk', sans-serif";
     wrapText(ctx, skill.detail, 56, 405, w - 112, 56);
@@ -476,23 +546,19 @@ function SkillDisplay3D({ category, skill, skills, selectedIdx, onSelectSkill })
   }, [category, skill, selectedIdx, skills.length]);
 
   return (
-    <group position={[2.05, 0.02, 0.12]} rotation={[0, -0.14, 0]}>
-      {/* Chasis del módulo con acabado Toon */}
+    <group position={[2.22, 0.02, 0.12]} rotation={[0, -0.14, 0]}>
       <RoundedBox args={[3.72, 2.58, 0.14]} radius={0.12} smoothness={4}>
         <meshBasicNodeMaterial colorNode={chassisToonNode} />
       </RoundedBox>
 
-      {/* Bisel exterior */}
       <RoundedBox args={[3.8, 2.66, 0.1]} radius={0.13} smoothness={4} position={[0, 0, -0.025]}>
         <meshBasicNodeMaterial colorNode={bezelToonNode} />
       </RoundedBox>
 
-      {/* Marco LCD oscuro */}
       <RoundedBox args={[3.34, 1.72, 0.04]} radius={0.06} smoothness={3} position={[0, 0.25, 0.065]}>
         <meshBasicNodeMaterial colorNode={lcdFrameToonNode} />
       </RoundedBox>
 
-      {/* Pantalla LCD con información nítida */}
       {lcdTexture && (
         <mesh position={[0, 0.25, 0.088]}>
           <planeGeometry args={[3.26, 1.64]} />
@@ -500,7 +566,6 @@ function SkillDisplay3D({ category, skill, skills, selectedIdx, onSelectSkill })
         </mesh>
       )}
 
-      {/* Teclas físicas inferiores con separación holgada */}
       <group position={[0, -0.88, 0.075]}>
         {skills.map((s, i) => {
           const gap = 0.09;
@@ -528,6 +593,8 @@ export default function SkillsRack3D() {
   const categories = Object.keys(SKILL_GROUPS);
   const [category, setCategory] = useState(categories[0]);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [prevSelectedIdx, setPrevSelectedIdx] = useState(null);
+  const [swapId, setSwapId] = useState(0);
   const playDiscSound = useDiscAudio();
 
   const currentSkills = SKILL_GROUPS[category];
@@ -536,7 +603,9 @@ export default function SkillsRack3D() {
   const handleSelectDisc = (idx) => {
     if (idx !== selectedIdx) {
       playDiscSound("disc");
+      setPrevSelectedIdx(selectedIdx);
       setSelectedIdx(idx);
+      setSwapId((id) => id + 1);
     }
   };
 
@@ -544,7 +613,9 @@ export default function SkillsRack3D() {
     if (cat !== category) {
       playDiscSound("tab");
       setCategory(cat);
+      setPrevSelectedIdx(null);
       setSelectedIdx(0);
+      setSwapId((id) => id + 1);
     }
   };
 
@@ -568,7 +639,7 @@ export default function SkillsRack3D() {
           await renderer.init();
           return renderer;
         }}
-        camera={{ position: [0, 0.25, 5.95], fov: 38 }}
+        camera={{ position: [0, 0.25, 6.15], fov: 38 }}
         dpr={[1, 1.5]}
         style={{ width: "100%", height: "100%", background: "transparent" }}
       >
@@ -586,8 +657,8 @@ export default function SkillsRack3D() {
         />
 
         <Suspense fallback={null}>
-          {/* Pestañas 3D superiores con mayor espaciado */}
-          <group position={[-2.45, 1.66, 0.2]}>
+          {/* Pestañas 3D superiores alineadas sobre el módulo izquierdo */}
+          <group position={[-2.42, 1.66, 0.2]}>
             {categories.map((cat, i) => (
               <CategoryTab3D
                 key={cat}
@@ -599,8 +670,9 @@ export default function SkillsRack3D() {
             ))}
           </group>
 
-          {/* Bandeja izquierda con los Mini-CDs espaciados */}
-          <group position={[-2.45, -0.52, 0]}>
+          {/* Bandeja izquierda + escenario de presentación separado */}
+          <group position={[-2.42, -0.46, 0]}>
+            <RackTrayBase total={currentSkills.length} />
             {currentSkills.map((skill, i) => (
               <MiniDisc
                 key={skill.name}
@@ -608,12 +680,14 @@ export default function SkillsRack3D() {
                 index={i}
                 total={currentSkills.length}
                 isSelected={i === selectedIdx}
+                wasSelected={i === prevSelectedIdx}
+                swapId={swapId}
                 onSelect={() => handleSelectDisc(i)}
               />
             ))}
           </group>
 
-          {/* Pantalla LCD 3D derecha ampliada */}
+          {/* Pantalla LCD 3D derecha */}
           <SkillDisplay3D
             category={category}
             skill={activeSkill}
