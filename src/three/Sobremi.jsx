@@ -1,16 +1,27 @@
-import { Suspense, useCallback, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Canvas, extend, useFrame, useThree } from "@react-three/fiber";
+import { OrbitControls, RoundedBox } from "@react-three/drei";
+import * as THREE from "three/webgpu";
 import {
-  ContactShadows,
-  Environment,
-  Lightformer,
-  Line,
-  OrbitControls,
-  RoundedBox,
-  Text,
-} from "@react-three/drei";
-import * as THREE from "three";
+  abs,
+  color,
+  fract,
+  length,
+  mix,
+  sin,
+  smoothstep,
+  step,
+  time,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from "three/tsl";
 import Avatar from "../models/Avatar.jsx";
+
+if (typeof window !== "undefined") {
+  extend(THREE);
+}
 
 const CV_SECTIONS = [
   {
@@ -129,75 +140,147 @@ function useUiClick() {
   }, []);
 }
 
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  ctx.closePath();
+}
+
+function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+  const words = text.split(" ");
+  let line = "";
+  let currentY = y;
+
+  for (let i = 0; i < words.length; i++) {
+    const testLine = line + words[i] + " ";
+    if (ctx.measureText(testLine).width > maxWidth && i > 0) {
+      ctx.fillText(line.trim(), x, currentY);
+      line = words[i] + " ";
+      currentY += lineHeight;
+    } else {
+      line = testLine;
+    }
+  }
+  ctx.fillText(line.trim(), x, currentY);
+  return currentY + lineHeight;
+}
+
 function ResponsiveCamera() {
   const { camera, size } = useThree();
 
   useFrame(() => {
     const aspect = size.width / Math.max(size.height, 1);
-    // Distancia calibrada para que tanto la altura (y: -1.15 a 1.35) como el ancho entren completos
-    const targetZ = aspect < 1.3 ? 6.2 : aspect < 1.65 ? 5.35 : 4.95;
+    const targetZ = aspect < 1.3 ? 6.6 : aspect < 1.65 ? 5.7 : 5.25;
     camera.position.z = THREE.MathUtils.lerp(camera.position.z, targetZ, 0.1);
   });
 
   return null;
 }
 
-function AvatarAura({ accent }) {
-  const scanRingRef = useRef();
-  const outerHaloRef = useRef();
+/* Aura holográfica + micro-retícula CRT/VFD calculada 100% en GPU con TSL */
+function AvatarAuraTSL({ accent }) {
+  const targetColor = useMemo(() => new THREE.Color(accent), []);
+  const uAccent = useMemo(() => uniform(color(accent)), []);
 
-  const glowTexture = useMemo(() => {
-    if (typeof document === "undefined") return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext("2d");
-    const gradient = ctx.createRadialGradient(128, 128, 10, 128, 128, 124);
-    gradient.addColorStop(0, "rgba(255, 255, 255, 0.85)");
-    gradient.addColorStop(0.45, "rgba(228, 228, 231, 0.35)");
-    gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, 256, 256);
-    return new THREE.CanvasTexture(canvas);
-  }, []);
+  useEffect(() => {
+    targetColor.set(accent);
+  }, [accent, targetColor]);
 
-  useFrame((state, delta) => {
-    const t = state.clock.elapsedTime;
-    if (scanRingRef.current) {
-      scanRingRef.current.position.y = -0.1 + Math.sin(t * 1.1) * 0.68;
-      scanRingRef.current.rotation.z += delta * 0.4;
-    }
-    if (outerHaloRef.current) {
-      outerHaloRef.current.rotation.z -= delta * 0.18;
-    }
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    uAccent.value.lerp(targetColor, 1 - Math.exp(-5 * dt));
   });
 
+  const { colorNode, opacityNode } = useMemo(() => {
+    const p = uv().sub(0.5);
+    const d = length(p);
+    const pulse = sin(time.mul(2.1)).mul(0.5).add(0.5);
+
+    const coreRadius = pulse.mul(0.03).add(0.42);
+    const radialGlow = smoothstep(coreRadius, 0.04, d);
+
+    const ringRadius = pulse.mul(0.015).add(0.36);
+    const ringDist = abs(d.sub(ringRadius));
+    const holoRing = smoothstep(0.006, 0.001, ringDist);
+
+    const gridCells = fract(uv().mul(vec2(26, 34)));
+    const lineX = step(0.91, gridCells.x);
+    const lineY = step(0.91, gridCells.y);
+    const gridPattern = lineX.add(lineY).clamp(0.0, 1.0);
+
+    const scanY = fract(time.mul(0.22));
+    const scanBeam = smoothstep(0.035, 0.0, abs(uv().y.sub(scanY))).mul(0.55);
+
+    const baseMask = radialGlow.mul(0.26);
+    const gridMask = gridPattern.mul(radialGlow).mul(0.16);
+    const ringMask = holoRing.mul(0.38);
+    const scanMask = scanBeam.mul(radialGlow).mul(0.28);
+
+    const finalAlpha = baseMask.add(gridMask).add(ringMask).add(scanMask).clamp(0.0, 0.65);
+    const highlightMix = holoRing.add(scanBeam).clamp(0.0, 1.0);
+    const finalColor = mix(uAccent, uAccent.add(vec3(0.22, 0.22, 0.22)), highlightMix);
+
+    return { colorNode: finalColor, opacityNode: finalAlpha };
+  }, [uAccent]);
+
   return (
-    <group position={[0, 0, -0.18]}>
-      {glowTexture && (
-        <mesh position={[0, -0.05, -0.15]} scale={[1.95, 2.5, 1]}>
-          <planeGeometry args={[1, 1]} />
-          <meshBasicMaterial map={glowTexture} color={accent} transparent opacity={0.28} depthWrite={false} />
-        </mesh>
-      )}
-
-      <mesh ref={outerHaloRef} position={[0, -0.06, -0.08]}>
-        <ringGeometry args={[0.85, 0.862, 64]} />
-        <meshBasicMaterial color="#71717a" transparent opacity={0.35} side={THREE.DoubleSide} />
-      </mesh>
-
-      <group ref={scanRingRef} position={[0, -0.1, 0.05]} rotation={[Math.PI / 2, 0, 0]}>
-        <mesh>
-          <ringGeometry args={[0.42, 0.432, 48]} />
-          <meshBasicMaterial color={accent} transparent opacity={0.45} side={THREE.DoubleSide} />
-        </mesh>
-      </group>
-    </group>
+    <mesh position={[0, -0.06, -0.24]} scale={[2.1, 2.55, 1]}>
+      <planeGeometry args={[1, 1]} />
+      <meshBasicNodeMaterial
+        colorNode={colorNode}
+        opacityNode={opacityNode}
+        transparent
+        depthWrite={false}
+      />
+    </mesh>
   );
 }
 
-function AvatarPedestal({ animIndex, totalAnims, accent, onLoadedCount, onToggleAnim }) {
+/* Sombra radial en el piso hecha en TSL */
+function FloorShadowTSL() {
+  const opacityNode = useMemo(() => {
+    const d = length(uv().sub(0.5));
+    return smoothstep(0.5, 0.05, d).mul(0.28);
+  }, []);
+
+  return (
+    <mesh position={[0, -1.062, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <planeGeometry args={[1.3, 1.3]} />
+      <meshBasicNodeMaterial color="#18181b" opacityNode={opacityNode} transparent depthWrite={false} />
+    </mesh>
+  );
+}
+
+function AvatarPedestal({ animIndex, accent, onLoadedCount, onToggleAnim }) {
   const ringRef = useRef();
+
+  const statusTexture = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 84;
+    const ctx = canvas.getContext("2d");
+
+    ctx.fillStyle = "#18181b";
+    drawRoundedRect(ctx, 0, 0, 512, 84, 14);
+    ctx.fill();
+
+    // LED verde
+    ctx.fillStyle = "#10b981";
+    ctx.beginPath();
+    ctx.arc(42, 42, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#e4e4e7";
+    ctx.font = "600 22px 'JetBrains Mono', monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillText("STATUS · DISPONIBLE", 70, 43);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }, []);
 
   useFrame((state, delta) => {
     if (ringRef.current) {
@@ -207,25 +290,22 @@ function AvatarPedestal({ animIndex, totalAnims, accent, onLoadedCount, onToggle
   });
 
   return (
-    <group position={[-1.88, 0, 0]}>
+    <group position={[-2.18, 0, 0]}>
       {/* Credencial superior */}
       <group position={[0, 1.12, 0.05]} rotation={[0, 0.14, 0]}>
-        <RoundedBox args={[1.54, 0.32, 0.04]} radius={0.04} smoothness={3}>
+        <RoundedBox args={[1.46, 0.24, 0.04]} radius={0.04} smoothness={3}>
           <meshStandardMaterial color="#18181b" roughness={0.35} />
         </RoundedBox>
-        <mesh position={[-0.62, 0.055, 0.025]}>
-          <sphereGeometry args={[0.026, 12, 12]} />
-          <meshBasicMaterial color="#10b981" />
-        </mesh>
-        <Text position={[-0.53, 0.055, 0.025]} fontSize={0.054} color="#a1a1aa" anchorX="left" anchorY="middle">
-          STATUS · DISPONIBLE
-        </Text>
-        <Text position={[-0.62, -0.06, 0.025]} fontSize={0.08} color="#ffffff" anchorX="left" anchorY="middle">
-          {`POSE ${animIndex + 1}/${totalAnims} · CLICK AVATAR`}
-        </Text>
+        {statusTexture && (
+          <mesh position={[0, 0, 0.022]}>
+            <planeGeometry args={[1.42, 0.22]} />
+            <meshBasicMaterial map={statusTexture} transparent />
+          </mesh>
+        )}
       </group>
 
-      <AvatarAura accent={accent} />
+      {/* Aura holográfica TSL */}
+      <AvatarAuraTSL accent={accent} />
 
       <Avatar
         position={[0, -1.06, 0]}
@@ -247,7 +327,7 @@ function AvatarPedestal({ animIndex, totalAnims, accent, onLoadedCount, onToggle
         </mesh>
       </group>
 
-      <ContactShadows position={[0, -1.06, 0]} opacity={0.3} scale={2.8} blur={2} far={2} />
+      <FloorShadowTSL />
     </group>
   );
 }
@@ -255,6 +335,31 @@ function AvatarPedestal({ animIndex, totalAnims, accent, onLoadedCount, onToggle
 function TabButton3D({ label, accent, position, isActive, onClick }) {
   const [hovered, setHovered] = useState(false);
   const ref = useRef();
+
+  const labelTexture = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = 416;
+    canvas.height = 108;
+    const ctx = canvas.getContext("2d");
+
+    // Indicador LED
+    ctx.fillStyle = isActive ? accent : "#a1a1aa";
+    ctx.beginPath();
+    ctx.arc(42, 54, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Texto de pestaña
+    ctx.fillStyle = isActive ? "#ffffff" : "#18181b";
+    ctx.font = "600 30px 'Space Grotesk', sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, 72, 56);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }, [label, accent, isActive]);
 
   useFrame((_, delta) => {
     if (!ref.current) return;
@@ -288,20 +393,12 @@ function TabButton3D({ label, accent, position, isActive, onClick }) {
         />
       </RoundedBox>
 
-      <mesh position={[-0.41, 0, 0.034]}>
-        <circleGeometry args={[0.022, 16]} />
-        <meshBasicMaterial color={isActive ? accent : "#a1a1aa"} />
-      </mesh>
-
-      <Text
-        position={[-0.34, 0, 0.034]}
-        fontSize={0.076}
-        color={isActive ? "#ffffff" : "#18181b"}
-        anchorX="left"
-        anchorY="middle"
-      >
-        {label}
-      </Text>
+      {labelTexture && (
+        <mesh position={[0, 0, 0.032]}>
+          <planeGeometry args={[1.0, 0.25]} />
+          <meshBasicMaterial map={labelTexture} transparent />
+        </mesh>
+      )}
     </group>
   );
 }
@@ -309,6 +406,120 @@ function TabButton3D({ label, accent, position, isActive, onClick }) {
 function CvDossierModule({ sections, activeIndex, onSelectSection }) {
   const active = sections[activeIndex];
   const cardRef = useRef();
+
+  // Textura de alta resolución del contenido del dossier (compatible 100% con WebGPU)
+  const cardTexture = useMemo(() => {
+    if (typeof document === "undefined") return null;
+    const w = 1344;
+    const h = 792;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+
+    // Fondo blanco limpio
+    ctx.fillStyle = "#ffffff";
+    drawRoundedRect(ctx, 0, 0, w, h, 28);
+    ctx.fill();
+
+    // Cabecera oscura tipo módulo de hardware
+    ctx.fillStyle = "#18181b";
+    drawRoundedRect(ctx, 44, 38, w - 88, 96, 14);
+    ctx.fill();
+
+    // LED de acento en cabecera
+    ctx.fillStyle = active.accent;
+    ctx.beginPath();
+    ctx.arc(88, 86, 11, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Código de archivo
+    ctx.fillStyle = "#e4e4e7";
+    ctx.font = "600 26px 'JetBrains Mono', monospace";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillText(active.code, 118, 88);
+
+    // Contador de pista
+    ctx.fillStyle = "#a1a1aa";
+    ctx.font = "500 24px 'JetBrains Mono', monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(`TRACK 02 · ${activeIndex + 1}/6`, w - 76, 88);
+
+    // Título principal
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#18181b";
+    ctx.font = "700 54px 'Space Grotesk', sans-serif";
+    ctx.fillText(active.title, 48, 198);
+
+    // Subtítulo
+    ctx.fillStyle = "#52525b";
+    ctx.font = "500 30px 'Space Grotesk', sans-serif";
+    ctx.fillText(active.subtitle, 48, 254);
+
+    // Línea divisoria superior
+    ctx.strokeStyle = "#e4e4e7";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(48, 294);
+    ctx.lineTo(w - 48, 294);
+    ctx.stroke();
+
+    // Lista de viñetas con salto de línea automático
+    let bulletY = 348;
+    ctx.font = "400 30px 'Space Grotesk', sans-serif";
+    active.bullets.forEach((bullet) => {
+      ctx.fillStyle = active.accent;
+      ctx.fillText("▸", 48, bulletY);
+      ctx.fillStyle = "#27272a";
+      bulletY = wrapText(ctx, bullet, 86, bulletY, w - 140, 40) + 12;
+    });
+
+    // Separador inferior
+    ctx.strokeStyle = "#f4f4f5";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(48, 656);
+    ctx.lineTo(w - 48, 656);
+    ctx.stroke();
+
+    // Etiquetas tecnológicas inferiores (Chips)
+    const chipCount = active.chips.length;
+    const chipW = 384;
+    const chipH = 62;
+    const gap = 32;
+    const totalChipsW = chipCount * chipW + (chipCount - 1) * gap;
+    const startX = (w - totalChipsW) / 2;
+    const chipY = 690;
+
+    active.chips.forEach((chip, idx) => {
+      const cx = startX + idx * (chipW + gap);
+
+      ctx.fillStyle = "#f4f4f5";
+      drawRoundedRect(ctx, cx, chipY, chipW, chipH, 10);
+      ctx.fill();
+
+      ctx.strokeStyle = "#d4d4d8";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Barra lateral de acento
+      ctx.fillStyle = active.accent;
+      drawRoundedRect(ctx, cx + 10, chipY + 12, 8, chipH - 24, 4);
+      ctx.fill();
+
+      // Texto de etiqueta
+      ctx.fillStyle = "#3f3f46";
+      ctx.font = "600 24px 'JetBrains Mono', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(chip, cx + chipW / 2 + 6, chipY + chipH / 2 + 2);
+    });
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }, [active, activeIndex]);
 
   useFrame((state, delta) => {
     if (!cardRef.current) return;
@@ -319,21 +530,23 @@ function CvDossierModule({ sections, activeIndex, onSelectSection }) {
     );
   });
 
-  const connectorPoints = [
-    [-2.14, 0.12, 0.05],
-    [-1.86, 0.12, 0.05],
-    [-1.7, -0.06, 0.02],
-  ];
-
   return (
-    <group position={[0.86, 0, 0]} rotation={[0, -0.09, 0]}>
-      <Line points={connectorPoints} color="#71717a" lineWidth={1.2} transparent opacity={0.55} />
-      <mesh position={[-2.14, 0.12, 0.05]}>
+    <group position={[1.04, 0, 0]} rotation={[0, -0.09, 0]}>
+      {/* Conector técnico */}
+      <mesh position={[-2.16, 0.12, 0.05]}>
+        <planeGeometry args={[0.4, 0.008]} />
+        <meshBasicMaterial color="#71717a" transparent opacity={0.55} />
+      </mesh>
+      <mesh position={[-1.83, 0.03, 0.035]} rotation={[0, 0, -0.61]}>
+        <planeGeometry args={[0.31, 0.008]} />
+        <meshBasicMaterial color="#71717a" transparent opacity={0.55} />
+      </mesh>
+      <mesh position={[-2.36, 0.12, 0.05]}>
         <octahedronGeometry args={[0.03, 0]} />
         <meshBasicMaterial color="#18181b" />
       </mesh>
 
-      {/* Matriz superior de 6 botones con margen claro sobre la tarjeta */}
+      {/* Matriz superior de 6 botones */}
       <group position={[0, 1.12, 0.04]}>
         {sections.map((sec, idx) => {
           const col = idx % 3;
@@ -355,101 +568,26 @@ function CvDossierModule({ sections, activeIndex, onSelectSection }) {
 
       {/* Ficha Principal del CV */}
       <group ref={cardRef} position={[0, -0.32, 0]}>
-        <RoundedBox args={[3.36, 1.92, 0.08]} radius={0.08} smoothness={4}>
+        <RoundedBox args={[3.36, 1.98, 0.08]} radius={0.08} smoothness={4}>
           <meshStandardMaterial color="#ffffff" roughness={0.4} metalness={0.05} />
         </RoundedBox>
 
-        <RoundedBox args={[3.42, 1.98, 0.05]} radius={0.09} smoothness={4} position={[0, 0, -0.02]}>
+        <RoundedBox args={[3.42, 2.04, 0.05]} radius={0.09} smoothness={4} position={[0, 0, -0.02]}>
           <meshStandardMaterial color="#27272a" roughness={0.5} />
         </RoundedBox>
 
-        <RoundedBox args={[3.14, 0.25, 0.02]} radius={0.03} smoothness={2} position={[0, 0.74, 0.042]}>
-          <meshStandardMaterial color="#18181b" roughness={0.3} />
-        </RoundedBox>
-
-        <mesh position={[-1.45, 0.74, 0.055]}>
-          <circleGeometry args={[0.028, 16]} />
-          <meshBasicMaterial color={active.accent} />
-        </mesh>
-
-        <Text position={[-1.36, 0.74, 0.055]} fontSize={0.072} color="#e4e4e7" anchorX="left" anchorY="middle">
-          {active.code}
-        </Text>
-
-        <Text position={[1.47, 0.74, 0.055]} fontSize={0.068} color="#a1a1aa" anchorX="right" anchorY="middle">
-          {`TRACK 02 · ${activeIndex + 1}/6`}
-        </Text>
-
-        <Text
-          position={[-1.52, 0.44, 0.048]}
-          fontSize={0.168}
-          color="#18181b"
-          maxWidth={3.04}
-          anchorX="left"
-          anchorY="middle"
-        >
-          {active.title}
-        </Text>
-
-        <Text
-          position={[-1.52, 0.25, 0.048]}
-          fontSize={0.09}
-          color="#52525b"
-          maxWidth={3.04}
-          anchorX="left"
-          anchorY="middle"
-        >
-          {active.subtitle}
-        </Text>
-
-        <Line
-          points={[
-            [-1.52, 0.13, 0.048],
-            [1.52, 0.13, 0.048],
-          ]}
-          color="#e4e4e7"
-          lineWidth={1}
-        />
-
-        <group position={[-1.52, -0.02, 0.048]}>
-          {active.bullets.map((bullet, i) => (
-            <Text
-              key={i}
-              position={[0, -i * 0.22, 0]}
-              fontSize={0.084}
-              color="#27272a"
-              maxWidth={3.04}
-              lineHeight={1.26}
-              anchorX="left"
-              anchorY="top"
-            >
-              {`▸  ${bullet}`}
-            </Text>
-          ))}
-        </group>
-
-        <group position={[0, -0.76, 0.048]}>
-          {active.chips.map((chip, idx) => {
-            const chipW = 0.96;
-            const x = (idx - 1) * 1.04;
-            return (
-              <group key={chip} position={[x, 0, 0]}>
-                <RoundedBox args={[chipW, 0.2, 0.015]} radius={0.03} smoothness={2}>
-                  <meshStandardMaterial color="#f4f4f5" roughness={0.5} />
-                </RoundedBox>
-                <Text position={[0, 0, 0.012]} fontSize={0.07} color="#18181b" anchorX="center" anchorY="middle">
-                  {chip}
-                </Text>
-              </group>
-            );
-          })}
-        </group>
+        {cardTexture && (
+          <mesh position={[0, 0, 0.042]}>
+            <planeGeometry args={[3.32, 1.94]} />
+            <meshBasicMaterial map={cardTexture} transparent />
+          </mesh>
+        )}
       </group>
     </group>
   );
 }
 
-export default function AboutScene3D() {
+export default function Sobremi() {
   const [animIndex, setAnimIndex] = useState(0);
   const [totalAnims, setTotalAnims] = useState(2);
   const [activeSection, setActiveSection] = useState(0);
@@ -459,7 +597,6 @@ export default function AboutScene3D() {
     if (idx !== activeSection) {
       playClick(860);
       setActiveSection(idx);
-      setAnimIndex((prev) => (prev + 1) % totalAnims);
     }
   };
 
@@ -474,18 +611,24 @@ export default function AboutScene3D() {
       }}
     >
       <Canvas
-        gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
-        camera={{ position: [0, 0.04, 4.95], fov: 36 }}
+        shadows={false}
+        gl={async (props) => {
+          const renderer = new THREE.WebGPURenderer({
+            ...props,
+            alpha: true,
+            antialias: true,
+          });
+          await renderer.init();
+          return renderer;
+        }}
+        camera={{ position: [0, 0.04, 5.25], fov: 36 }}
         dpr={[1, 1.5]}
         style={{ width: "100%", height: "100%", background: "transparent" }}
       >
         <ResponsiveCamera />
-        <ambientLight intensity={0.92} />
-        <directionalLight position={[3, 5, 4]} intensity={1.15} />
-        <Environment resolution={128}>
-          <Lightformer intensity={1.35} position={[0, 4, 4]} scale={[8, 8, 1]} />
-          <Lightformer intensity={0.65} position={[-3, 2, 2]} scale={[6, 6, 1]} />
-        </Environment>
+        <ambientLight intensity={1.15} />
+        <directionalLight position={[3, 5, 4]} intensity={1.3} />
+        <directionalLight position={[-4, 2, 2]} intensity={0.55} />
 
         <OrbitControls
           enableZoom={false}
@@ -499,7 +642,6 @@ export default function AboutScene3D() {
         <Suspense fallback={null}>
           <AvatarPedestal
             animIndex={animIndex}
-            totalAnims={totalAnims}
             accent={CV_SECTIONS[activeSection].accent}
             onLoadedCount={setTotalAnims}
             onToggleAnim={() => {

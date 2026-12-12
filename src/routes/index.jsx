@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Suspense, useEffect, useRef, useState } from "react";
-import { Canvas } from "@react-three/fiber";
+import { Canvas, extend } from "@react-three/fiber";
+import * as THREE from "three/webgpu";
 import { Center, Environment, Lightformer, OrbitControls, useGLTF, useProgress } from "@react-three/drei";
 import { education, experience, languages, tools } from "../data/portfolioData";
 import Background3D from "../three/Background3D";
@@ -8,6 +9,9 @@ import SkillsRack3D from "../three/SkillsRack3D";
 import MediaPlayer from "../models/MediaPlayer.jsx";
 import AvatarViewer from "../models/Avatar.jsx";
 import AboutScene3D from "../three/Sobremi.jsx";
+
+// NIVEL 0 (Paso 2): Registrar los materiales de nodos de Three.js como etiquetas JSX
+extend(THREE);
 
 if (typeof window !== "undefined") {
   useGLTF.preload(`${import.meta.env.BASE_URL}sansa_clip/scene.gltf`);
@@ -87,14 +91,37 @@ function Player3D({
     scrollTo(TRACKS[ni].id);
   };
 
+  // Amplía el área del canvas solo cuando está en el Hero para que el reproductor grande no se recorte
+  const heroCanvasBoxStyle = !isMinimized
+    ? {
+        width: "min(48vw, 580px)",
+        height: "min(76vh, 660px)",
+        maxWidth: "none",
+        maxHeight: "none",
+      }
+    : undefined;
+
   return (
-    <div className={`floating-player ${isMinimized ? "is-minimized" : "is-hero"}`}>
+    <div
+      className={`floating-player ${isMinimized ? "is-minimized" : "is-hero"}`}
+      style={heroCanvasBoxStyle}
+    >
       {mounted && (
         <Canvas
-          gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
-          camera={{ position: [0, 0, 4.5], fov: 35 }}
+          // NIVEL 0 (Paso 3): Renderizador WebGPU asíncrono con fallback automático a WebGL 2
+          gl={async (props) => {
+            const renderer = new THREE.WebGPURenderer({
+              ...props,
+              alpha: true,
+              antialias: true,
+              powerPreference: "high-performance",
+            });
+            await renderer.init();
+            return renderer;
+          }}
+          camera={{ position: [0, 0, 5.0], fov: 35 }}
           dpr={[1, 1.5]}
-          style={{ background: "transparent" }}
+          style={{ width: "100%", height: "100%", background: "transparent" }}
         >
           <ambientLight intensity={0.7} />
           <directionalLight position={[4, 6, 5]} intensity={1.2} />
@@ -115,7 +142,7 @@ function Player3D({
           <Suspense fallback={null}>
             <Center>
               <MediaPlayer
-                scale={16}
+                scale={isMinimized ? 13.5 : 19.5}
                 track={currentTrack}
                 totalTracks={TRACKS.length}
                 playing={playing}
@@ -157,7 +184,6 @@ function LoaderScreen() {
   const [fading, setFading] = useState(false);
 
   useEffect(() => {
-    // Espera a que Three.js termine de cargar (active === false) o a que llegue al 100%
     if (!active && progress >= 100) {
       const fadeTimer = setTimeout(() => setFading(true), 250);
       const hideTimer = setTimeout(() => setVisible(false), 750);
@@ -168,7 +194,6 @@ function LoaderScreen() {
     }
   }, [active, progress]);
 
-  // Seguro anti-bloqueo: si los recursos ya estaban en caché o tardan demasiado, libera la vista
   useEffect(() => {
     const fallback = setTimeout(() => {
       setFading(true);
@@ -398,6 +423,9 @@ function Index() {
                 Contactar
               </a>
             </div>
+            <p style={{ marginTop: "18px", fontSize: "0.75rem", color: "#52525b", letterSpacing: "0.03em" }}>
+              <Note>Tip</Note> Haz clic en los botones <strong>⏮ / ⏭</strong> del reproductor 3D para navegar por las secciones o en <strong>▶</strong> para activar la música.
+            </p>
           </div>
           {/* Espacio reservado en el Hero para mantener la grilla de 2 columnas */}
           <div className="hero-diskman" aria-hidden="true" />

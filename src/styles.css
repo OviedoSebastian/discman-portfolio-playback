@@ -18,6 +18,12 @@
 
 * { box-sizing: border-box; border-color: var(--border); }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   margin: 0;
   background: var(--background);
@@ -54,7 +60,12 @@ h1, h2, h3, p { margin: 0; }
 .wf-line { height: 10px; border-radius: 4px; background: var(--placeholder); }
 
 /* ---------- layout ---------- */
-.page { min-height: 100vh; position: relative; z-index: 1; }
+.page {
+  min-height: 100vh;
+  position: relative;
+  z-index: 1;
+  overflow-x: clip;
+}
 
 /* Fondo 3D fijo detrás de todo el contenido */
 .bg3d {

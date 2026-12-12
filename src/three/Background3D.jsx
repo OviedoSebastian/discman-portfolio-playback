@@ -1,6 +1,26 @@
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, extend, useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
-import * as THREE from "three";
+import * as THREE from "three/webgpu";
+import {
+  Fn,
+  abs,
+  color,
+  cos,
+  float,
+  mix,
+  positionLocal,
+  sin,
+  smoothstep,
+  time,
+  uniform,
+  uv,
+  vec3,
+} from "three/tsl";
+
+// Registra los materiales de nodos (*NodeMaterial) como etiquetas JSX (Nivel 0)
+if (typeof window !== "undefined") {
+  extend(THREE);
+}
 
 /* Configuraciones cromáticas y de onda por cada Track (sección del CV) */
 const TRACK_PRESETS = [
@@ -66,120 +86,87 @@ const TRACK_PRESETS = [
   },
 ];
 
-/* Calcula la altura orgánica de una onda combinando armónicos analógicos */
-function evalWave(x, t, phase, amp, freq, pulse) {
-  const carrier = Math.sin(x * freq + t + phase);
-  const harmonic = Math.sin(x * (freq * 2.15) - t * 1.3 + phase * 1.7) * 0.42;
-  const subHarmonic = Math.cos(x * (freq * 0.55) + t * 0.55 - phase) * 0.55;
-  // Envolvente rítmica estilo analizador de espectro
-  const envelope = 1 + Math.sin(x * 0.9 - t * 2.1 + phase) * pulse;
-  return (carrier + harmonic + subHarmonic) * amp * 0.48 * envelope;
-}
+/* Función reutilizable en TSL (Nivel 6): calcula la onda analógica en GPU */
+const evalWaveTSL = Fn(([x, t, phase, amp, freq, pulse]) => {
+  const carrier = sin(x.mul(freq).add(t).add(phase));
+  const harmonic = sin(x.mul(freq.mul(2.15)).sub(t.mul(1.3)).add(phase.mul(1.7))).mul(0.42);
+  const subHarmonic = cos(x.mul(freq.mul(0.55)).add(t.mul(0.55)).sub(phase)).mul(0.55);
 
-/* Cinta analógica translúcida estilo XMB / Walkman */
-function AnalogRibbon({
+  // Envolvente rítmica estilo analizador de espectro
+  const envelope = sin(x.mul(0.9).sub(t.mul(2.1)).add(phase)).mul(pulse).add(1.0);
+
+  return carrier.add(harmonic).add(subHarmonic).mul(amp).mul(0.48).mul(envelope);
+});
+
+/* Cinta analógica translúcida + haz de osciloscopio VFD calculados 100% en GPU */
+function AnalogRibbonTSL({
   yOffset = 0,
   zOffset = 0,
   width = 24,
   ribbonHeight = 1.65,
   phase = 0,
-  opacity = 0.16,
-  colorRef,
-  paramsRef,
+  ribbonOpacity = 0.14,
+  traceOpacity = 0.5,
+  showRibbon = true,
+  uniforms,
+  colorA,
+  colorB,
 }) {
-  const segX = 140;
-  const segY = 12;
+  const { positionNode, colorNode, opacityNode } = useMemo(() => {
+    const uPhase = float(phase);
+    const uHalfH = float(ribbonHeight * 0.5);
 
-  const geometry = useMemo(() => {
-    const geo = new THREE.PlaneGeometry(width, ribbonHeight, segX, segY);
-    return geo;
-  }, [width, ribbonHeight]);
+    // Coordenada vertical normalizada (-1 a 1) dentro de la cinta (Nivel 2)
+    const vNorm = uv().y.sub(0.5).mul(2.0);
+    const x = positionLocal.x;
+    const t = uniforms.uTime;
 
-  useFrame((state) => {
-    const t = state.clock.elapsedTime * paramsRef.current.speed;
-    const { amp, freq, pulse } = paramsRef.current;
-    const pos = geometry.attributes.position;
+    // Torsión suave en los extremos para efecto de seda flotante (Nivel 5)
+    const twist = sin(x.mul(0.18).add(t.mul(0.6)).add(uPhase)).mul(0.38);
+    const waveY = evalWaveTSL(x, t, uPhase, uniforms.uAmp, uniforms.uFreq, uniforms.uPulse);
+    const waveZ = cos(x.mul(uniforms.uFreq.mul(0.8)).add(t.mul(0.7)).add(uPhase)).mul(0.65);
 
-    for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i);
-      // Coordenada normalizada vertical dentro de la cinta (-0.5 a 0.5)
-      const row = Math.floor(i / (segX + 1));
-      const vNorm = row / segY - 0.5;
+    const displacedY = waveY.add(vNorm.mul(uHalfH).mul(cos(twist)));
+    const displacedZ = waveZ.add(vNorm.mul(uHalfH).mul(sin(twist)));
+    const posNode = vec3(x, displacedY, displacedZ);
 
-      // Torsión suave en los extremos para dar sensación de seda flotante
-      const twist = Math.sin(x * 0.18 + t * 0.6 + phase) * 0.38;
-      const waveY = evalWave(x, t, phase, amp, freq, pulse);
-      const waveZ = Math.cos(x * freq * 0.8 + t * 0.7 + phase) * 0.65;
+    // Degradado cromático a lo largo de la onda + pulso sutil con node time
+    const shimmer = sin(uv().x.mul(6.2831).sub(time.mul(0.8)).add(uPhase)).mul(0.5).add(0.5);
+    const baseGradient = mix(colorA, colorB, uv().x.mul(0.75).add(shimmer.mul(0.25)));
 
-      pos.setY(i, yOffset + waveY + vNorm * ribbonHeight * Math.cos(twist));
-      pos.setZ(i, zOffset + waveZ + vNorm * ribbonHeight * Math.sin(twist));
-    }
+    // Máscara central nítida (vNorm cerca de 0) que dibuja el haz del osciloscopio VFD
+    const distCenter = abs(vNorm);
+    const beamMask = smoothstep(0.055, 0.008, distCenter);
 
-    pos.needsUpdate = true;
-  });
+    // Atenuación suave en los bordes superior e inferior de la cinta
+    const ribbonEdgeFade = smoothstep(1.0, 0.25, distCenter);
+    const bodyAlpha = showRibbon ? ribbonEdgeFade.mul(ribbonOpacity) : float(0.0);
+    const beamAlpha = beamMask.mul(traceOpacity);
+
+    const finalOpacity = bodyAlpha.add(beamAlpha).clamp(0.0, 1.0);
+    // El haz central brilla ligeramente más claro que el cuerpo de la cinta
+    const finalColor = mix(baseGradient, baseGradient.add(vec3(0.12, 0.12, 0.12)), beamMask);
+
+    return {
+      positionNode: posNode,
+      colorNode: finalColor,
+      opacityNode: finalOpacity,
+    };
+  }, [phase, ribbonHeight, ribbonOpacity, traceOpacity, showRibbon, uniforms, colorA, colorB]);
 
   return (
-    <mesh geometry={geometry}>
-      <meshBasicMaterial
-        ref={colorRef}
-        color="#06b6d4"
+    <mesh position={[0, yOffset, zOffset]}>
+      <planeGeometry args={[width, ribbonHeight, 160, 16]} />
+      <meshBasicNodeMaterial
+        positionNode={positionNode}
+        colorNode={colorNode}
+        opacityNode={opacityNode}
         transparent
-        opacity={opacity}
         side={THREE.DoubleSide}
         depthWrite={false}
       />
     </mesh>
   );
-}
-
-/* Trazo fino de osciloscopio VFD / CRT que acompaña las cintas */
-function OscilloscopeTrace({
-  yOffset = 0,
-  zOffset = 0.1,
-  width = 24,
-  phase = 0,
-  opacity = 0.55,
-  colorRef,
-  paramsRef,
-}) {
-  const count = 200;
-
-  const lineObj = useMemo(() => {
-    const geo = new THREE.BufferGeometry();
-    const positions = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const u = i / (count - 1);
-      positions[i * 3] = (u - 0.5) * width;
-    }
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.LineBasicMaterial({
-      color: "#06b6d4",
-      transparent: true,
-      opacity,
-    });
-    return new THREE.Line(geo, mat);
-  }, [width, opacity]);
-
-  useFrame((state) => {
-    const t = state.clock.elapsedTime * paramsRef.current.speed;
-    const { amp, freq, pulse } = paramsRef.current;
-    const pos = lineObj.geometry.attributes.position;
-
-    for (let i = 0; i < count; i++) {
-      const x = pos.getX(i);
-      const waveY = evalWave(x, t, phase, amp, freq, pulse);
-      const waveZ = Math.cos(x * freq * 0.8 + t * 0.7 + phase) * 0.65;
-      pos.setY(i, yOffset + waveY);
-      pos.setZ(i, zOffset + waveZ);
-    }
-
-    pos.needsUpdate = true;
-    if (colorRef?.current) {
-      lineObj.material.color.copy(colorRef.current.color);
-    }
-  });
-
-  return <primitive object={lineObj} />;
 }
 
 /* Motas de fósforo / polvo óptico muy sutil en suspensión */
@@ -211,11 +198,21 @@ function PhosphorMotes({ count = 90 }) {
 }
 
 function WaveStage({ track = 0 }) {
-  const matPrimary1 = useRef();
-  const matPrimary2 = useRef();
-  const matSecondary1 = useRef();
-  const matSecondary2 = useRef();
-  const matAccent = useRef();
+  // Uniforms creados una sola vez con useMemo (Guía de supervivencia TSL)
+  const uniforms = useMemo(
+    () => ({
+      uTime: uniform(0),
+      uAmp: uniform(TRACK_PRESETS[0].amp),
+      uFreq: uniform(TRACK_PRESETS[0].freq),
+      uPulse: uniform(TRACK_PRESETS[0].pulse),
+      uPrimary: uniform(color(TRACK_PRESETS[0].primary)),
+      uSecondary: uniform(color(TRACK_PRESETS[0].secondary)),
+      uAccent: uniform(color(TRACK_PRESETS[0].accent)),
+    }),
+    []
+  );
+
+  const speedRef = useRef(TRACK_PRESETS[0].speed);
 
   const targetColors = useMemo(
     () => ({
@@ -226,84 +223,69 @@ function WaveStage({ track = 0 }) {
     []
   );
 
-  const paramsRef = useRef({
-    amp: TRACK_PRESETS[0].amp,
-    freq: TRACK_PRESETS[0].freq,
-    speed: TRACK_PRESETS[0].speed,
-    pulse: TRACK_PRESETS[0].pulse,
-  });
-
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
     const preset = TRACK_PRESETS[track] ?? TRACK_PRESETS[0];
     const k = 1 - Math.exp(-3.2 * dt);
 
-    // Interpolación suave de parámetros de onda
-    paramsRef.current.amp = THREE.MathUtils.lerp(paramsRef.current.amp, preset.amp, k);
-    paramsRef.current.freq = THREE.MathUtils.lerp(paramsRef.current.freq, preset.freq, k);
-    paramsRef.current.speed = THREE.MathUtils.lerp(paramsRef.current.speed, preset.speed, k);
-    paramsRef.current.pulse = THREE.MathUtils.lerp(paramsRef.current.pulse, preset.pulse, k);
+    // Acumula el tiempo suavemente según la velocidad de cada sección (evita saltos de fase)
+    speedRef.current = THREE.MathUtils.lerp(speedRef.current, preset.speed, k);
+    uniforms.uTime.value += dt * speedRef.current;
 
-    // Interpolación suave de colores entre secciones
+    // Interpolación suave de parámetros de onda directamente en los uniforms
+    uniforms.uAmp.value = THREE.MathUtils.lerp(uniforms.uAmp.value, preset.amp, k);
+    uniforms.uFreq.value = THREE.MathUtils.lerp(uniforms.uFreq.value, preset.freq, k);
+    uniforms.uPulse.value = THREE.MathUtils.lerp(uniforms.uPulse.value, preset.pulse, k);
+
+    // Interpolación suave de colores entre Tracks
     targetColors.primary.set(preset.primary);
     targetColors.secondary.set(preset.secondary);
     targetColors.accent.set(preset.accent);
 
-    matPrimary1.current?.color.lerp(targetColors.primary, k);
-    matPrimary2.current?.color.lerp(targetColors.primary, k);
-    matSecondary1.current?.color.lerp(targetColors.secondary, k);
-    matSecondary2.current?.color.lerp(targetColors.secondary, k);
-    matAccent.current?.color.lerp(targetColors.accent, k);
+    uniforms.uPrimary.value.lerp(targetColors.primary, k);
+    uniforms.uSecondary.value.lerp(targetColors.secondary, k);
+    uniforms.uAccent.value.lerp(targetColors.accent, k);
   });
 
   return (
     <group position={[0, -0.1, -1.5]} rotation={[0.06, 0, -0.04]}>
-      {/* Cinta principal superior */}
-      <AnalogRibbon
+      {/* Cinta principal superior + haz VFD */}
+      <AnalogRibbonTSL
         yOffset={0.65}
         zOffset={-0.6}
         ribbonHeight={1.85}
         phase={0.2}
-        opacity={0.14}
-        colorRef={matPrimary1}
-        paramsRef={paramsRef}
-      />
-      <OscilloscopeTrace
-        yOffset={0.65}
-        zOffset={-0.45}
-        phase={0.2}
-        opacity={0.48}
-        colorRef={matPrimary2}
-        paramsRef={paramsRef}
+        ribbonOpacity={0.14}
+        traceOpacity={0.48}
+        uniforms={uniforms}
+        colorA={uniforms.uPrimary}
+        colorB={uniforms.uSecondary}
       />
 
-      {/* Cinta secundaria central */}
-      <AnalogRibbon
+      {/* Cinta secundaria central + haz VFD */}
+      <AnalogRibbonTSL
         yOffset={-0.25}
         zOffset={0.1}
         ribbonHeight={2.1}
         phase={2.1}
-        opacity={0.13}
-        colorRef={matSecondary1}
-        paramsRef={paramsRef}
-      />
-      <OscilloscopeTrace
-        yOffset={-0.25}
-        zOffset={0.25}
-        phase={2.1}
-        opacity={0.42}
-        colorRef={matSecondary2}
-        paramsRef={paramsRef}
+        ribbonOpacity={0.13}
+        traceOpacity={0.44}
+        uniforms={uniforms}
+        colorA={uniforms.uSecondary}
+        colorB={uniforms.uAccent}
       />
 
-      {/* Trazo armónico de acento (simula señal secundaria del osciloscopio) */}
-      <OscilloscopeTrace
+      {/* Trazo armónico de acento (solo haz fino de osciloscopio, sin cinta ancha) */}
+      <AnalogRibbonTSL
         yOffset={-1.05}
         zOffset={0.45}
+        ribbonHeight={0.55}
         phase={4.0}
-        opacity={0.52}
-        colorRef={matAccent}
-        paramsRef={paramsRef}
+        showRibbon={false}
+        traceOpacity={0.55}
+        uniforms={uniforms}
+        colorA={uniforms.uAccent}
+        colorB={uniforms.uPrimary}
       />
     </group>
   );
@@ -313,7 +295,15 @@ export default function Background3D({ track }) {
   return (
     <div className="bg3d" aria-hidden="true">
       <Canvas
-        gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
+        gl={async (props) => {
+          const renderer = new THREE.WebGPURenderer({
+            ...props,
+            alpha: true,
+            antialias: true,
+          });
+          await renderer.init();
+          return renderer;
+        }}
         dpr={[1, 1.5]}
         camera={{ position: [0, 0, 7.5], fov: 46 }}
         onCreated={({ gl }) => gl.domElement.closest(".bg3d")?.setAttribute("data-scene-ready", "true")}
