@@ -48,7 +48,7 @@ Asegúrate de tener instalado **Node.js** (v20 o superior) y **npm**:
 
 ```bash
 # 1. Clonar el repositorio
-git clone [https://github.com/](https://github.com/)<tu-usuario>/discman-portfolio-playback.git
+git clone git@github.com:OviedoSebastian/discman-portfolio-playback.git
 cd discman-portfolio-playback
 
 # 2. Instalar dependencias
